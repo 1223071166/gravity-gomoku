@@ -1,0 +1,24 @@
+Path 1: The AI Opponent (Algorithms & Logic)
+Right now, you have to play against yourself or a friend sharing the mouse. The next logical step is to make the computer play against you.
+
+Level 1 (Easy): Make a "Random AI" that simply picks a random column that isn't full.
+
+Level 2 (Medium): Make a "Greedy AI" that checks if it can win on the next turn, or if it needs to block you from winning on your next turn.
+
+Level 3 (Hard): Implement the Minimax algorithm. This is the classic algorithm used for Chess and Tic-Tac-Toe. The AI will simulate thousands of future moves in its head to find the absolute best strategy.
+
+Path 2: "Game Feel" and Polish (Animation & Multimedia)
+Currently, the pieces teleport to the bottom. In professional game dev, we add "juice" to make the game feel satisfying.
+
+Falling Animations: Since you added a 60 FPS clock, you can make the pieces smoothly slide down the column until they hit the bottom.
+
+Sound Effects & Music: Use pygame.mixer to add a "thunk" sound when a piece lands, a satisfying chime for a win, and background music.
+
+Main Menu: Instead of jumping straight into the game, create a start screen with buttons to choose "Player vs Player" or "Player vs AI," and let players choose the board size (e.g., 8x8 or 15x15).
+
+Path 3: Advanced Gameplay Mechanics (Expanding the Model)
+Because your Board class is separated from your UI, you can easily invent new rules without breaking the graphics.
+
+Power-up Pieces: Introduce a third type of piece—like a "Bomb" that destroys all pieces in a 3x3 radius when dropped, or an "Anvil" that pushes all pieces underneath it out of the board.
+
+Timer/Blitz Mode: Add a countdown timer at the top of the screen. If a player doesn't move within 10 seconds, they lose their turn.
