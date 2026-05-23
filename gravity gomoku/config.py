@@ -28,7 +28,7 @@ HOVER_ALPHA = 156            # Transparency for hover effect
 OVERLAY_ALPHA = 150          # Transparency for Game Over screen
 
 # --- AI & Scoring Settings ---
-AI_DEPTH_HARD = 4            # How many moves ahead the Hard AI looks
+AI_DEPTH_HARD = 6            # How many moves ahead the Hard AI looks
 
 # AI Scoring Weights
 SCORE_WIN = 10000000

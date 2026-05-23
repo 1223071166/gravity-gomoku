@@ -1,7 +1,10 @@
-import config
-import pygame
 import sys
+import pygame
+import multiprocessing
+from multiprocessing import Process,Queue,Value
+import queue
 from music_and_ai import MusicController, AIPlayer
+import config
 show = {}
 show['X'] = "RED"
 show['O'] = "YELLOW"
@@ -124,37 +127,32 @@ class View:
         self.font = pygame.font.SysFont("monospace", 30, bold=True)
         self.square_size = config.SQUARE_SIZE
         self.radius = int(self.square_size / 2 - config.PIECE_RADIUS_OFFSET)
-        
-        # Create game buttons with dummy positions (they will be positioned in resize)
-        self.undo_btn = Button(0, 0, 10, 10, "Undo", (100, 100, 100), (150, 150, 150), self.font, "UNDO")
-        self.restart_btn = Button(0, 0, 10, 10, "Restart", (150, 50, 50), (200, 80, 80), self.font, "RESTART")
-        self.back_btn = Button(0,0,10,10,"Back",(150,20,20),(170,10,10),self.font,"BACK")
-
-        #Create special buttons for ai vs ai mode
-        self.forward_btn = Button(0, 0, 10, 10, "Forward", (150, 50, 50), (200, 80, 80), self.font, "FORWARD")
+        # 一个game_btn里的元素有数字和按钮本身，还有按钮的是否有条件绘制，数字会标识按钮应该显示在从左往右第几个位置
+        self.btn_col = 3 #当前最多会出现三个按钮
+        self.game_btns = [
+            (1,Button(0, 0, 10, 10, "Undo", (100, 100, 100), (150, 150, 150), self.font, "UNDO"),"ALWAYS"),
+            (2,Button(0, 0, 10, 10, "Restart", (150, 50, 50), (200, 80, 80), self.font, "RESTART"),"OPTIONAL"),
+            (3,Button(0,0,10,10,"Back",(150,20,20),(170,10,10),self.font,"BACK"),"ALWAYS"),
+            (2,Button(0, 0, 10, 10, "Forward", (150, 50, 50), (200, 80, 80), self.font, "FORWARD"),"OPTIONAL")
+        ]
         # Call resize to set up the actual window dimensions and position buttons
         self.resize(board)
         pygame.display.set_caption("Gravity Gomoku")
+        self.screen_copied = False
 
+        self.ai_display_time = 0
     def resize(self, board):
         """Adjusts the window size and repositions all buttons based on board dimensions."""
         self.width = board.cols * self.square_size
         self.height = (board.rows + 2) * self.square_size 
         
-        # Enforce minimum size so the Menu UI always fits
-        #self.width = max(self.width, 360)
-        #self.height = max(self.height, 480)
-        
         self.screen = pygame.display.set_mode((self.width, self.height))
         
         # Reposition Game Buttons at the bottom
         btn_y = (board.rows + 1) * self.square_size
-        half_width = self.width // 2
-        three_width = self.width // 3
-        self.undo_btn.rect.update(0, btn_y, three_width, self.square_size)
-        self.restart_btn.rect.update(three_width, btn_y, three_width, self.square_size)
-        self.forward_btn.rect.update(three_width, btn_y, three_width, self.square_size)
-        self.back_btn.rect.update(three_width*2, btn_y, self.width - (three_width * 2), self.square_size)
+        delta_width = self.width // self.btn_col
+        for i,btn,condition in self.game_btns:   
+            btn.rect.update((i-1)*delta_width, btn_y, delta_width, self.square_size)
         # Initialize/Reposition Menu Buttons
         font_sm = pygame.font.SysFont("monospace", 16, bold=True)
         bw, bh = 240, 40
@@ -171,10 +169,16 @@ class View:
             Button(cx, 380, bw, bh, "Mode: 10x10 (Win 5)", (50, 50, 150), (80, 80, 200), font_sm, "SET_10"),
             Button(cx, 430, bw, bh, "Mode: Custom...", (150, 100, 50), (200, 150, 80), font_sm, "SET_CUSTOM")
         ]
-
+    def _check_button_available(self,command,double_ai,is_ai_turn):
+        if command == "FORWARD" and double_ai:
+            return True
+        if command == "RESTART" and not double_ai:
+            return True
+        return False
     def display(self, board, state, current_piece=None, animating_piece=None, double_ai=False,is_ai_turn=False):
         self.screen.fill(config.COLOR_BG) # Clear the screen
-
+        if self.screen_copied == True:
+            self.screen_copied = False
         if state == "MENU":
             # Draw Main Menu Title and Buttons
             title = self.font.render("GRAVITY GOMOKU", True, (255, 255, 0))
@@ -195,13 +199,12 @@ class View:
             text_rect = label.get_rect(center=(c * self.square_size + self.square_size/2, self.square_size/2))
             self.screen.blit(label, text_rect)
         
-        # Let the buttons draw themselves!
-        self.undo_btn.draw(self.screen)
-        if double_ai:
-            self.forward_btn.draw(self.screen) 
-        else:
-            self.restart_btn.draw(self.screen)
-        self.back_btn.draw(self.screen)
+        # Draw game buttons
+        for i,btn,condition in self.game_btns:
+            if condition == "OPTIONAL":
+                if not self._check_button_available(btn.command,double_ai,is_ai_turn):
+                    continue 
+            btn.draw(self.screen)
         # 2. Draw the board background and placed pieces
         for c in range(board.cols):
             for r in range(board.rows):
@@ -251,8 +254,10 @@ class View:
             
             win_text = self.font.render("The board is full!", True, (255, 255, 255))
             self.screen.blit(win_text, win_text.get_rect(center=(self.width/2, self.height/2)))
-
-        pygame.display.flip()
+    def _get_click_col(self,posx,posy,board):
+        if posy < (board.rows + 1) * self.square_size: 
+            col = int(posx / self.square_size)
+            return col
     def ask_yes_no(self, title, prompt_text):
         """Pygame 原生的 Yes/No 弹窗"""
         clock = pygame.time.Clock()
@@ -261,6 +266,23 @@ class View:
         btn_no = Button(self.width//2 + 10, self.height//2 + 20, 100, 40, "No", (150, 50, 50), (200, 80, 80), self.font)
         
         font_sm = pygame.font.SysFont("monospace", 16)
+
+        if not self.screen_copied:
+            self.get_dark_screen_copy() # Capture the current screen to use as a dimmed background for the upcoming dialogs
+            self.screen_copied = True
+        self.screen.fill((0, 0, 0)) # Clear the screen
+        self.screen.blit(self.screencopy, (0, 0)) # Draw the darkened background
+        # 画弹窗背景
+        dialog_rect = pygame.Rect(self.width//2 - 150, self.height//2 - 80, 300, 160)
+        pygame.draw.rect(self.screen, (50, 50, 50), dialog_rect)
+        pygame.draw.rect(self.screen, (255, 255, 255), dialog_rect, 2) # 白色边框
+
+        # 画文字
+        title_surf = self.font.render(title, True, (255, 255, 0))
+        self.screen.blit(title_surf, title_surf.get_rect(center=(self.width//2, self.height//2 - 50)))
+        
+        prompt_surf = font_sm.render(prompt_text, True, (255, 255, 255))
+        self.screen.blit(prompt_surf, prompt_surf.get_rect(center=(self.width//2, self.height//2 - 10)))
 
         while True:
             for event in pygame.event.get():
@@ -271,31 +293,18 @@ class View:
                 if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     if btn_yes.rect.collidepoint(event.pos): return True
                     if btn_no.rect.collidepoint(event.pos): return False
-
-            # 画一层半透明的黑色遮罩
-            overlay = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
-            overlay.fill((0, 0, 0, 180))
-            self.screen.blit(overlay, (0, 0))
-
-            # 画弹窗背景
-            dialog_rect = pygame.Rect(self.width//2 - 150, self.height//2 - 80, 300, 160)
-            pygame.draw.rect(self.screen, (50, 50, 50), dialog_rect)
-            pygame.draw.rect(self.screen, (255, 255, 255), dialog_rect, 2) # 白色边框
-
-            # 画文字
-            title_surf = self.font.render(title, True, (255, 255, 0))
-            self.screen.blit(title_surf, title_surf.get_rect(center=(self.width//2, self.height//2 - 50)))
             
-            prompt_surf = font_sm.render(prompt_text, True, (255, 255, 255))
-            self.screen.blit(prompt_surf, prompt_surf.get_rect(center=(self.width//2, self.height//2 - 10)))
-
             # 画按钮
             btn_yes.draw(self.screen)
             btn_no.draw(self.screen)
 
             pygame.display.flip()
-            clock.tick(60)
-
+            clock.tick(config.FPS)
+    def get_dark_screen_copy(self,alpha=180):
+        self.screencopy = self.screen.copy() 
+        overlay = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, alpha))
+        self.screencopy.blit(overlay, (0, 0))
     def ask_integer(self, title, prompt_text, minvalue, maxvalue):
         """Pygame 原生的数字输入弹窗（修复版：带光标、焦点追踪和按键连发）"""
         clock = pygame.time.Clock()
@@ -309,21 +318,16 @@ class View:
         
         # --- UI 状态变量 ---
         active = False  # 追踪输入框是否处于“激活（焦点）”状态
-        cursor_visible = True
-        last_blink_time = pygame.time.get_ticks()
-
-        # 【修复点 2】截取当前屏幕作为背景，防止半透明遮罩每帧叠加导致全黑
-        bg_snapshot = self.screen.copy()
-
-        # 开启键盘连发功能 (按住退格键可以连续删除)
-        pygame.key.set_repeat(400, 50)
-
+        
+        if not self.screen_copied:
+            self.get_dark_screen_copy() # Capture the current screen to use as a dimmed background for the upcoming dialogs
+            self.screen_copied = True
+        self.screen.fill((0, 0, 0)) # Clear the screen 
+        self.screen.blit(self.screencopy, (0, 0)) # Draw the darkened background
         while True:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
-                    pygame.key.set_repeat() # 恢复默认
                     pygame.quit()
-                    import sys
                     sys.exit()
                 
                 # --- 鼠标点击检测 ---
@@ -339,58 +343,41 @@ class View:
                         try:
                             val = int(input_string)
                             if minvalue <= val <= maxvalue:
-                                pygame.key.set_repeat() # 返回前关闭连发
                                 return val
                         except ValueError:
                             pass
                     if btn_cancel.rect.collidepoint(event.pos):
-                        pygame.key.set_repeat()
                         return None
                 
                 # --- 键盘输入检测 (只在激活状态下生效) ---
                 if event.type == pygame.KEYDOWN:
+                    # --- 1. 控制键检测 (退格、回车、ESC) ---
                     if event.key == pygame.K_ESCAPE:
-                        pygame.key.set_repeat()
                         return None
-                    # 支持主键盘回车和小键盘回车 (K_KP_ENTER)
-                    elif event.key == pygame.K_RETURN or event.key == pygame.K_KP_ENTER:
+                    # 支持主键盘回车和小键盘回车
+                    elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                         try:
                             val = int(input_string)
                             if minvalue <= val <= maxvalue: 
-                                pygame.key.set_repeat()
                                 return val
                         except ValueError:
                             pass
                     
-                    # 只有点击了输入框 (active 为 True) 才能敲数字
+                    # 退格键仍属于控制键，在这里处理
+                    if active and event.key == pygame.K_BACKSPACE:
+                        input_string = input_string[:-1]
+
+                # --- 2. 文本输入检测 (兼容输入法上屏) ---
+                if event.type == pygame.TEXTINPUT:
                     if active:
-                        if event.key == pygame.K_BACKSPACE:
-                            input_string = input_string[:-1]
-                        else:
-                            # 【修复点 1】绕过输入法拦截，直接检测物理键码
-                            char = ""
-                            # 判断是否是主键盘数字 (0-9)
-                            if pygame.K_0 <= event.key <= pygame.K_9:
-                                char = str(event.key - pygame.K_0)
-                            # 判断是否是小键盘数字 (Numpad 0-9)
-                            elif pygame.K_KP0 <= event.key <= pygame.K_KP9:
-                                char = str(event.key - pygame.K_KP0)
-                            # 兜底：如果按下的不是特定键，再尝试读取 unicode
-                            elif event.unicode.isdigit():
-                                char = event.unicode
-                            
-                            # 追加字符（限制最大长度为 3 位）
-                            if char and len(input_string) < 3:
+                        # event.text 包含了输入法最终提交的字符串
+                        # 遍历输入（防范输入法一次性提交多个字符）
+                        for char in event.text:
+                            # 严格过滤：必须是数字，且总长度不超限
+                            if char.isdigit() and len(input_string) < 3:
                                 input_string += char
 
             # --- 渲染阶段 ---
-            # 1. 画保存好的干净背景快照，覆盖上一帧
-            self.screen.blit(bg_snapshot, (0, 0))
-
-            # 2. 画半透明遮罩
-            overlay = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
-            overlay.fill((0, 0, 0, 180))
-            self.screen.blit(overlay, (0, 0))
 
             # 3. 画弹窗背景
             dialog_rect = pygame.Rect(self.width//2 - 150, self.height//2 - 120, 300, 240)
@@ -412,12 +399,6 @@ class View:
             if active:
                 pygame.draw.rect(self.screen, (255, 100, 100), input_rect, 3) # 激活时加上红色高亮边框
 
-            # 处理光标闪烁逻辑 (每 500 毫秒反转一次可见性)
-            current_time = pygame.time.get_ticks()
-            if current_time - last_blink_time > 500:
-                cursor_visible = not cursor_visible
-                last_blink_time = current_time
-
             display_str = input_string
             # 画文字居中
             input_surf = self.font.render(display_str, True, (0, 0, 0))
@@ -428,7 +409,20 @@ class View:
             btn_cancel.draw(self.screen)
 
             pygame.display.flip()
-            clock.tick(60)
+            clock.tick(config.FPS)
+    def _display_ai_process(self,process,bar_color,delta_time=0):
+         self.ai_display_time += pygame.time.get_ticks()
+         if(self.ai_display_time >= delta_time):
+            self.ai_display_time = 0
+            bar_x = 0
+            bar_y = int(2/3 * self.square_size)
+            bar_width = int(process * self.width)
+            bar_height = int(1/3 * self.square_size)
+            pygame.draw.rect(self.screen, bar_color, (bar_x, bar_y, bar_width, bar_height))
+def _process_ai_thinking(ai,board_copy,session_id,res_queue,ai_process):
+        ai.process = ai_process 
+        col_input = ai.choose_move(board_copy)     
+        res_queue.put((session_id,col_input))
 class GameController:
     def __init__(self,r=10,c=10,w=5,players=['X','O']):
         # We can easily change parameters here for different game modes
@@ -440,33 +434,21 @@ class GameController:
         self.frame_rate = config.FPS
         self.fall_speed = config.INITIAL_FALL_SPEED # Pixels per frame
         self.music = MusicController()
-    def handle_event(self, event, view, board):
-        """Processes a single Pygame event and returns an action if applicable."""
-        
+        self.game_session_id = 0
+        self.queue = Queue()
+        self.ai_process = Value('d', 0.0)
+    def _handle_board_event(self, event, view, board):
         # 1. Ask the buttons if they were clicked
-        if hasattr(view, 'undo_btn'):
-            action = view.undo_btn.handle_event(event)
-            if action: return action
-        if hasattr(view, 'back_btn'):    
-            action = view.back_btn.handle_event(event)
-            if action: return action
-        # FIX: Only check the button that belongs to the current mode!
-        if getattr(self, 'doubleai_mode', False):
-            if hasattr(view, 'forward_btn'):    
-                action = view.forward_btn.handle_event(event)
-                if action: return action
-        else:
-            if hasattr(view, 'restart_btn'):    
-                action = view.restart_btn.handle_event(event)
-                if action: return action
+        for i,btn,condition in view.game_btns:
+           if condition == "OPTIONAL":
+               if not view._check_button_available(btn.command,self.doubleai_mode,self.is_ai_turn):
+                   continue
+           action = btn.handle_event(event)
+           if action: return action
         # 2. Check if the board was clicked
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             posx, posy = event.pos
-            # Only allow drops if clicking above the button area
-            if posy < (board.rows + 1) * view.square_size: 
-                col = int(posx / view.square_size)
-                return col
-                
+            return view._get_click_col(posx,posy,board)
         # Return None if the event wasn't a relevant click (e.g., just moving the mouse)
         return None
     def _process_menu_events(self,event):
@@ -490,21 +472,22 @@ class GameController:
                     selected_diff = difficulty_map[diff_choice]
                     
                     ai_piece = self.players[1] if self.player_first else self.players[0]
-                    self.ai = AIPlayer(ai_piece, selected_diff)
+                    self.ai = AIPlayer(ai_piece, selected_diff,self.board)
                     
                     self.ai_mode = True
                     self.state = "PLAYING"
             elif action == "AI_AI":
-                # 替换为 View 原生弹窗
                 diff_choice1 = self.viewer.ask_integer("AI 1 Difficulty", "Select AI 1 Level:\n1 : Easy\n2 : Medium\n3 : Hard", 1, 3)
+                if diff_choice1 is None:
+                    return
                 diff_choice2 = self.viewer.ask_integer("AI 2 Difficulty", "Select AI 2 Level:\n1 : Easy\n2 : Medium\n3 : Hard", 1, 3)
                 if diff_choice1 is not None and diff_choice2 is not None:
                     difficulty_map = {1: "EASY", 2: "MEDIUM", 3: "HARD"}
                     selected_diff1 = difficulty_map[diff_choice1]
                     selected_diff2 = difficulty_map[diff_choice2]
                     
-                    self.ai1 = AIPlayer(self.players[0], selected_diff1)
-                    self.ai2 = AIPlayer(self.players[1], selected_diff2)
+                    self.ai1 = AIPlayer(self.players[0], selected_diff1,self.board)
+                    self.ai2 = AIPlayer(self.players[1], selected_diff2,self.board)
                     
                     self.ai_mode = False
                     self.doubleai_mode = True
@@ -531,7 +514,7 @@ class GameController:
             elif action == "TOGGLE_MUSIC":
                 # Move to the next track, loop back to 0 if at the end
                 self.music.current_track_index = (self.music.current_track_index + 1) % len(self.music.playlist)
-                
+                if not self.music.playlist: return
                 # Update the text on that specific button (it's the 3rd button, index 2)
                 track_name = self.music.playlist[self.music.current_track_index]
                 if track_name == "Off":
@@ -542,6 +525,22 @@ class GameController:
                     
                 # Actually change the audio playing
                 self.music.play_current_music()
+    def _clear_ai_queue(self):
+        """清空队列中的过期计算结果"""
+        while True:
+            try:
+                self.queue.get_nowait()
+            except queue.Empty:
+                return
+    def _create_animating_piece(self,col_input,target_row,current_piece):
+        self.animating_piece = {
+            'col': col_input,
+            'row': target_row,
+            'piece': current_piece,
+            'x': int(col_input * self.viewer.square_size + self.viewer.square_size / 2),
+            'y': self.viewer.square_size / 2, # Start at the top (numbers row)
+            'target_y': (target_row + 1) * self.viewer.square_size + self.viewer.square_size / 2
+        }
     def _process_events(self, current_piece):
         # --- 2. EVENT PROCESSING PHASE ---
             for event in pygame.event.get():
@@ -554,33 +553,22 @@ class GameController:
                     self._process_menu_events(event)
                 
                 # State: PLAYING or GAME_OVER
-                elif self.state in ["PLAYING", "GAME_OVER","FULL"]:
-                    action = self.handle_event(event, self.viewer, self.board)
+                elif self.state in ["PLAYING", "GAME_OVER","FULL","AI_THINKING"]:
+                    action = self._handle_board_event(event, self.viewer, self.board)
 
-                    if action == "RESTART" and self.doubleai_mode == False:
+                    if action == "RESTART" and not self.doubleai_mode and self.state in ["PLAYING", "GAME_OVER","FULL"]:
+                        self.game_session_id += 1
+                        self._clear_ai_queue() # Clear any pending AI moves when restarting
                         self.board = Board(rows=self.board.rows, cols=self.board.cols, win_condition=self.board.win_condition)
                         self.current_turn = 0
                         self.state = "PLAYING"
-                    elif action == "FORWARD" and self.doubleai_mode == True and self.state == "PLAYING":
-                        # In double AI mode, the "Forward" button will trigger the next move immediately
-                        if self.current_turn % 2 == 0:
-                            col_input = self.ai1.choose_move(self.board)
-                        else:
-                            col_input = self.ai2.choose_move(self.board)
-                        
-                        if col_input is not None:
-                            target_row = self.board.get_drop_row(col_input)
-                            if target_row is not None:
-                                self.state = "ANIMATING"
-                                self.animating_piece = {
-                                    'col': col_input,
-                                    'row': target_row,
-                                    'piece': current_piece,
-                                    'x': int(col_input * self.viewer.square_size + self.viewer.square_size / 2),
-                                    'y': self.viewer.square_size / 2,
-                                    'target_y': (target_row + 1) * self.viewer.square_size + self.viewer.square_size / 2
-                                }
+                    elif action == "FORWARD" and self.doubleai_mode and self.state == "PLAYING":
+                        self.state = "AI_THINKING"
+                        board_copy = self.board.copy()
+                        self._start_ai_process(board_copy,self.game_session_id)
                     elif action == "BACK":
+                        self.game_session_id += 1
+                        self._clear_ai_queue()
                         self.board = Board(rows=self.board.rows, cols=self.board.cols, win_condition=self.board.win_condition)
                         self.current_turn = 0
                         self.state = "MENU"
@@ -599,35 +587,22 @@ class GameController:
                             col_input = action
                             target_row = self.board.get_drop_row(col_input)   
                             if target_row is not None:
-                            # Instead of dropping immediately, start the animation!
+                            #start the animation!
                                 self.state = "ANIMATING"
-                                self.animating_piece = {
-                                    'col': col_input,
-                                    'row': target_row,
-                                    'piece': current_piece,
-                                    'x': int(col_input * self.viewer.square_size + self.viewer.square_size / 2),
-                                    'y': self.viewer.square_size / 2, # Start at the top (numbers row)
-                                    'target_y': (target_row + 1) * self.viewer.square_size + self.viewer.square_size / 2
-                                }
-    def _update_logic(self, delta_time, current_piece):
-        if self.state == "PLAYING" and self.is_ai_turn:
-                # Ask the AI for its column choice
-                col_input = self.ai.choose_move(self.board)
-                
-                if col_input is not None:
-                    target_row = self.board.get_drop_row(col_input)
-                    if target_row is not None:
-                        # Feed the AI's move into the exact same animation logic!
-                        self.state = "ANIMATING"
-                        self.animating_piece = {
-                            'col': col_input,
-                            'row': target_row,
-                            'piece': current_piece,
-                            'x': int(col_input * self.viewer.square_size + self.viewer.square_size / 2),
-                            'y': self.viewer.square_size / 2,
-                            'target_y': (target_row + 1) * self.viewer.square_size + self.viewer.square_size / 2
-                        }
-        # --- 3. ANIMATION LOGIC PHASE ---
+                                self._create_animating_piece(col_input,target_row,current_piece)
+    def _start_ai_process(self,board_copy,session_id):
+        self.ai_process.value = 0
+        if self.ai_mode:
+            ai = self.ai
+        elif self.doubleai_mode:
+            ai = self.ai1 if self.current_turn % 2 == 0 else self.ai2
+        p = Process(
+            target=_process_ai_thinking, 
+            args=(ai,board_copy, session_id, self.queue,self.ai_process), 
+            daemon=True
+        )
+        p.start()
+    def _update_animation(self, delta_time):
         if self.state == "ANIMATING" and self.animating_piece:
             self.animating_piece['y'] += self.fall_speed * delta_time # Move the piece down
             self.fall_speed += config.GRAVITY_ACCELERATION * delta_time # Simulate acceleration due to gravity
@@ -647,6 +622,39 @@ class GameController:
                         self.state = "FULL"
                 
                 self.animating_piece = None # Clear the animation
+    def _update_logic(self, delta_time, current_piece):
+        if self.state == "PLAYING" and getattr(self, 'is_ai_turn', False):
+                # Ask the AI for its column choice
+                self.state = "AI_THINKING"
+                board_copy = self.board.copy()
+                self._start_ai_process(board_copy, self.game_session_id)
+                
+        elif self.state == "AI_THINKING":
+            try:
+                session_id,col_input = self.queue.get_nowait() # Non-blocking check for AI's move
+                if session_id != self.game_session_id:
+                    return
+                if col_input is not None:
+                    target_row = self.board.get_drop_row(col_input)
+                    if target_row is not None:
+                        # Feed the AI's move into the exact same animation logic!
+                        self.state = "ANIMATING"
+                        self._create_animating_piece(col_input, target_row, current_piece)
+            except queue.Empty:
+                pass  # AI is still thinking; just wait
+        # --- 3. ANIMATION LOGIC PHASE ---
+        self._update_animation(delta_time)
+    def _is_ai_turn(self,ai_mode,state,player_first,current_turn):
+        if ai_mode and state == "PLAYING":
+                if player_first and (current_turn % 2 == 1):
+                    return True
+                elif not player_first and (current_turn % 2 == 0):
+                    return True
+        return False
+    def _ai_process_display(self):
+        if self.state == "AI_THINKING":
+            bar_color = config.COLOR_P1 if self.current_turn % 2 == 0 else config.COLOR_P2
+            self.viewer._display_ai_process(self.ai_process.value, bar_color, delta_time=0) # Update every 0.5 seconds
     def play(self):
         clock = pygame.time.Clock()
         
@@ -654,19 +662,16 @@ class GameController:
         self.state = "MENU" # Can be: "MENU", "PLAYING", "ANIMATING", "GAME_OVER"
         self.animating_piece = None # Will store dict: {'x': int, 'y': float, 'target_y': int, 'piece': str}
         self.doubleai_mode = False
+        self.is_ai_turn = False
         while True:
             current_piece = self.players[self.current_turn % len(self.players)]
             # Determine if it's the AI's turn (only relevant in PLAYING state)
-            self.is_ai_turn = False
-            if getattr(self, 'ai_mode', False) and self.state == "PLAYING":
-                if self.player_first and (self.current_turn % 2 == 1):
-                    self.is_ai_turn = True
-                elif not self.player_first and (self.current_turn % 2 == 0):
-                    self.is_ai_turn = True
+            self.is_ai_turn = self._is_ai_turn(getattr(self, 'ai_mode', False), self.state, getattr(self, 'player_first', False), self.current_turn)
             
             # --- 1. RENDER PHASE ---
             self.viewer.display(self.board, self.state, current_piece, self.animating_piece,self.doubleai_mode,is_ai_turn=self.is_ai_turn)
-            
+            self._ai_process_display()
+            pygame.display.flip()
             self._process_events(current_piece)
             delta_time = clock.get_time() / 1000
             self._update_logic(delta_time, current_piece)
@@ -674,5 +679,6 @@ class GameController:
             clock.tick(self.frame_rate)
 # --- Run the Game ---
 if __name__ == "__main__":
+    multiprocessing.set_start_method('spawn', force=True)
     game = GameController(config.DEFAULT_ROWS,config.DEFAULT_COLS,config.DEFAULT_WIN,['X','O'])
     game.play()
