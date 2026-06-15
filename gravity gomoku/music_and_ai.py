@@ -40,10 +40,11 @@ class MusicController:
         if effect_name == "DROP" and self.sfx_drop:
             self.sfx_drop.play()
 class AIPlayer:
-    def __init__(self, piece,difficulty="EASY",board=None):
+    def __init__(self, piece,difficulty="EASY",board=None,depth=config.AI_DEPTH_HARD):
         self.piece = piece
         self.difficulty = difficulty
         self.opponent_piece = 'O' if piece == 'X' else 'X'
+        self.depth = depth
         #self.process.value = 0.0
         self.zobrist_table = {}
         self.tt = {} # 置换表 Transposition Table
@@ -64,7 +65,7 @@ class AIPlayer:
         h = 0
         for r in range(board.rows):
             for c in range(board.cols):
-                p = board.grid[r][c]
+                p = board.get_piece(r,c)
                 if p != '.':
                     h ^= self.zobrist_table[(r, c, p)]
         return h
@@ -74,13 +75,13 @@ class AIPlayer:
         if r == board.rows - 1:
             return True
         # Or if the space directly below it is NOT empty
-        if board.grid[r+1][c] != '.':
+        if board.get_piece(r+1,c) != '.':
             return True
         return False
     def score_position(self, board):
         score = 0
         win_length = board.win_condition
-        grid = board.grid  # 缓存局部变量，减少属性访问开销
+        grid = board.get_grid()  # 缓存局部变量，减少属性访问开销
         rows = board.rows
         cols = board.cols
 
@@ -191,11 +192,11 @@ class AIPlayer:
         score_after = self.evaluate_windows_around(board, r, c)
         
         # 然后我们把这颗棋子“虚空拿走”，算一下没有它时的分数
-        board.grid[r][c] = '.'
+        board.modify_grid(r, c, '.')  # 临时把这个格子清空，注意不是 undo，因为我们不想改变历史记录和其他状态
         score_before = self.evaluate_windows_around(board, r, c)
         
         # 算完赶紧把棋子放回去，保持棋盘状态不变
-        board.grid[r][c] = piece
+        board.modify_grid(r, c, piece)
         
         return pos_delta + (score_after - score_before)
     def evaluate_window_fast(self, board, start_r, start_c, dr, dc, win_length):
@@ -205,7 +206,7 @@ class AIPlayer:
         empty_count = 0
         empty_r, empty_c = -1, -1
 
-        grid = board.grid # 缓存
+        grid = board.get_grid() # 缓存
 
         # 直接遍历窗口内的元素
         for i in range(win_length):
@@ -288,9 +289,10 @@ class AIPlayer:
         
         is_terminal = len(valid_cols) == 0
         #Check if anybody has won in the last move (if there is a last move)
-        if len(board.history) > 0:
-            last_r, last_c = board.history[-1]
-            last_piece = board.grid[last_r][last_c]
+        last_move = board.get_history_move()
+        if last_move is not None:
+            last_r, last_c = last_move
+            last_piece = board.get_piece(last_r,last_c)
             if board.check_win(last_r, last_c, last_piece):
                 if last_piece == self.piece:
                     return (None, 1000000000)
@@ -413,7 +415,7 @@ class AIPlayer:
                     return c
             return random.choice(valid_cols)
         if self.difficulty == "HARD":
-            DEPTH = config.AI_DEPTH_HARD 
+            DEPTH = self.depth
             # Start the minimax calculation
             col, minimax_score = self.minimax(board, DEPTH, -math.inf, math.inf, True)
             self.process.value = 1.0
